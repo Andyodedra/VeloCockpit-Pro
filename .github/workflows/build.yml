@@ -10,6 +10,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Print Repo Tree
+        run: find . -maxdepth 4 -not -path '*/.*'
+
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
@@ -21,7 +24,7 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build Debug APK
-        run: gradle assembleDebug
+        run: gradle :app:assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
