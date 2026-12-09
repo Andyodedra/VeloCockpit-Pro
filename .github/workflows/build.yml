@@ -8,10 +8,518 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Generate Clean Project Structure
+        run: |
+          mkdir -p app/src/main/java/com/velocockpit/pro/data
+          mkdir -p app/src/main/java/com/velocockpit/pro/service
 
-      - name: Print Repo Tree
-        run: find . -maxdepth 4 -not -path '*/.*'
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "VeloCockpitPro"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.7.2" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+          android {
+              namespace = "com.velocockpit.pro"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.velocockpit.pro"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+              buildFeatures {
+                  compose = true
+              }
+          }
+          dependencies {
+              implementation("androidx.compose.ui:ui:1.7.5")
+              implementation("androidx.compose.material3:material3:1.3.1")
+              implementation("androidx.activity:activity-compose:1.9.3")
+              implementation("com.google.android.gms:play-services-location:21.3.0")
+              implementation("org.osmdroid:osmdroid-android:6.1.20")
+              implementation("androidx.health.connect:connect-client:1.1.0-alpha10")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+              <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+              <uses-permission android:name="android.permission.health.READ_ACTIVE_CALORIES_BURNED" />
+              <application
+                  android:allowBackup="true"
+                  android:label="VeloCockpit Pro"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:keepScreenOn="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".service.MediaBridgeService"
+                      android:label="VeloCockpit Media Controller"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.service.notification.NotificationListenerService" />
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/velocockpit/pro/service/MediaBridgeService.kt
+          package com.velocockpit.pro.service
+
+          import android.content.ComponentName
+          import android.content.Context
+          import android.media.MediaMetadata
+          import android.media.session.MediaController
+          import android.media.session.MediaSessionManager
+          import android.media.session.PlaybackState
+          import android.service.notification.NotificationListenerService
+          import kotlinx.coroutines.flow.MutableStateFlow
+          import kotlinx.coroutines.flow.asStateFlow
+
+          data class MediaUiState(
+              val title: String = "No Media Playing",
+              val artist: String = "Tap Link Audio Below",
+              val isPlaying: Boolean = false
+          )
+
+          class MediaBridgeService : NotificationListenerService() {
+              companion object {
+                  private val _mediaState = MutableStateFlow(MediaUiState())
+                  val mediaState = _mediaState.asStateFlow()
+                  private var activeController: MediaController? = null
+
+                  fun playPause() {
+                      val state = activeController?.playbackState?.state
+                      if (state == PlaybackState.STATE_PLAYING) {
+                          activeController?.transportControls?.pause()
+                      } else {
+                          activeController?.transportControls?.play()
+                      }
+                  }
+
+                  fun skipNext() = activeController?.transportControls?.skipToNext()
+                  fun skipPrevious() = activeController?.transportControls?.skipToPrevious()
+              }
+
+              override fun onListenerConnected() {
+                  val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+                  val component = ComponentName(this, MediaBridgeService::class.java)
+                  val updateSessions = { controllers: List<MediaController>? ->
+                      activeController = controllers?.firstOrNull()
+                      activeController?.registerCallback(object : MediaController.Callback() {
+                          override fun onMetadataChanged(metadata: MediaMetadata?) = syncState()
+                          override fun onPlaybackStateChanged(state: PlaybackState?) = syncState()
+                      })
+                      syncState()
+                  }
+                  manager.addOnActiveSessionsChangedListener(updateSessions, component)
+                  updateSessions(manager.getActiveSessions(component))
+              }
+
+              private fun syncState() {
+                  val meta = activeController?.metadata
+                  val playing = activeController?.playbackState?.state == PlaybackState.STATE_PLAYING
+                  _mediaState.value = MediaUiState(
+                      title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Ready to Play",
+                      artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "Any Music / Podcast App",
+                      isPlaying = playing
+                  )
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/velocockpit/pro/data/FitnessRepository.kt
+          package com.velocockpit.pro.data
+
+          import android.content.Context
+          import androidx.health.connect.client.HealthConnectClient
+          import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
+          import androidx.health.connect.client.records.HeartRateRecord
+          import androidx.health.connect.client.request.ReadRecordsRequest
+          import androidx.health.connect.client.time.TimeRangeFilter
+          import java.time.Instant
+          import java.time.temporal.ChronoUnit
+
+          class FitnessRepository(context: Context) {
+              private val client by lazy { HealthConnectClient.getOrCreate(context) }
+
+              suspend fun getLatestHeartRate(): Long {
+                  return try {
+                      val end = Instant.now()
+                      val start = end.minus(15, ChronoUnit.MINUTES)
+                      val response = client.readRecords(
+                          ReadRecordsRequest(
+                              recordType = HeartRateRecord::class,
+                              timeRangeFilter = TimeRangeFilter.between(start, end)
+                          )
+                      )
+                      response.records.lastOrNull()?.samples?.lastOrNull()?.beatsPerMinute ?: 0L
+                  } catch (e: Exception) {
+                      0L
+                  }
+              }
+
+              suspend fun getTodayCalories(): Int {
+                  return try {
+                      val end = Instant.now()
+                      val start = end.truncatedTo(ChronoUnit.DAYS)
+                      val response = client.readRecords(
+                          ReadRecordsRequest(
+                              recordType = ActiveCaloriesBurnedRecord::class,
+                              timeRangeFilter = TimeRangeFilter.between(start, end)
+                          )
+                      )
+                      response.records.sumOf { it.energy.inKilocalories }.toInt()
+                  } catch (e: Exception) {
+                      0
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/velocockpit/pro/MainActivity.kt
+          package com.velocockpit.pro
+
+          import android.Manifest
+          import android.annotation.SuppressLint
+          import android.content.Intent
+          import android.location.Location
+          import android.os.Bundle
+          import android.os.Looper
+          import android.provider.Settings
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.compose.setContent
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import androidx.compose.ui.viewinterop.AndroidView
+          import com.google.android.gms.location.*
+          import com.velocockpit.pro.data.FitnessRepository
+          import com.velocockpit.pro.service.MediaBridgeService
+          import kotlinx.coroutines.delay
+          import org.osmdroid.config.Configuration
+          import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+          import org.osmdroid.util.GeoPoint
+          import org.osmdroid.views.MapView
+          import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider
+          import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay
+
+          class MainActivity : ComponentActivity() {
+              private lateinit var fusedLocationClient: FusedLocationProviderClient
+
+              @SuppressLint("MissingPermission")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  Configuration.getInstance().userAgentValue = packageName
+                  fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
+                  val fitnessRepo = FitnessRepository(this)
+
+                  setContent {
+                      var hasLocationPermission by remember { mutableStateOf(false) }
+                      var speedKmh by remember { mutableFloatStateOf(0f) }
+                      var totalDistanceMeters by remember { mutableFloatStateOf(0f) }
+                      var currentGeoPoint by remember { mutableStateOf(GeoPoint(23.0225, 72.5714)) }
+                      var lastLocation by remember { mutableStateOf<Location?>(null) }
+                      var heartRate by remember { mutableLongStateOf(0L) }
+                      var calories by remember { mutableIntStateOf(0) }
+                      val mediaState by MediaBridgeService.mediaState.collectAsState()
+
+                      val permissionLauncher = rememberLauncherForActivityResult(
+                          ActivityResultContracts.RequestMultiplePermissions()
+                      ) { perms ->
+                          hasLocationPermission = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true
+                      }
+
+                      LaunchedEffect(Unit) {
+                          permissionLauncher.launch(
+                              arrayOf(
+                                  Manifest.permission.ACCESS_FINE_LOCATION,
+                                  Manifest.permission.ACCESS_COARSE_LOCATION
+                              )
+                          )
+                      }
+
+                      DisposableEffect(hasLocationPermission) {
+                          if (!hasLocationPermission) return@DisposableEffect onDispose {}
+                          val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L).build()
+                          val callback = object : LocationCallback() {
+                              override fun onLocationResult(result: LocationResult) {
+                                  val loc = result.lastLocation ?: return
+                                  speedKmh = loc.speed * 3.6f
+                                  lastLocation?.let { prev ->
+                                      if (loc.accuracy < 20f) {
+                                          totalDistanceMeters += prev.distanceTo(loc)
+                                      }
+                                  }
+                                  lastLocation = loc
+                                  currentGeoPoint = GeoPoint(loc.latitude, loc.longitude)
+                              }
+                          }
+                          fusedLocationClient.requestLocationUpdates(request, callback, Looper.getMainLooper())
+                          onDispose { fusedLocationClient.removeLocationUpdates(callback) }
+                      }
+
+                      LaunchedEffect(Unit) {
+                          while (true) {
+                              heartRate = fitnessRepo.getLatestHeartRate()
+                              calories = fitnessRepo.getTodayCalories()
+                              delay(10_000L)
+                          }
+                      }
+
+                      CockpitDashboard(
+                          speed = speedKmh,
+                          distanceKm = totalDistanceMeters / 1000f,
+                          heartRate = heartRate,
+                          calories = calories,
+                          geoPoint = currentGeoPoint,
+                          mediaTitle = mediaState.title,
+                          mediaArtist = mediaState.artist,
+                          isPlaying = mediaState.isPlaying,
+                          onResetRide = {
+                              totalDistanceMeters = 0f
+                              lastLocation = null
+                          },
+                          onGrantMediaAccess = {
+                              startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                          }
+                      )
+                  }
+              }
+          }
+
+          @Composable
+          fun CockpitDashboard(
+              speed: Float,
+              distanceKm: Float,
+              heartRate: Long,
+              calories: Int,
+              geoPoint: GeoPoint,
+              mediaTitle: String,
+              mediaArtist: String,
+              isPlaying: Boolean,
+              onResetRide: () -> Unit,
+              onGrantMediaAccess: () -> Unit
+          ) {
+              val bgDark = Color(0xFF090A0F)
+              val cardBg = Color(0xFF141722)
+              val neonCyan = Color(0xFF00F5D4)
+              val heartRed = Color(0xFFFF4B33)
+              val context = LocalContext.current
+
+              Row(
+                  modifier = Modifier
+                      .fillMaxSize()
+                      .background(bgDark)
+                      .padding(12.dp),
+                  horizontalArrangement = Arrangement.spacedBy(12.dp)
+              ) {
+                  Column(
+                      modifier = Modifier.weight(1.1f).fillMaxHeight(),
+                      verticalArrangement = Arrangement.spacedBy(10.dp)
+                  ) {
+                      Card(
+                          colors = CardDefaults.cardColors(containerColor = cardBg),
+                          shape = RoundedCornerShape(16.dp),
+                          modifier = Modifier.weight(1.4f).fillMaxWidth()
+                      ) {
+                          Column(
+                              modifier = Modifier.fillMaxSize().padding(16.dp),
+                              verticalArrangement = Arrangement.Center
+                          ) {
+                              Text("SPEED", color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                              Row(verticalAlignment = Alignment.Bottom) {
+                                  Text(
+                                      text = String.format("%.1f", speed),
+                                      color = neonCyan,
+                                      fontSize = 64.sp,
+                                      fontWeight = FontWeight.Black
+                                  )
+                                  Spacer(Modifier.width(6.dp))
+                                  Text("KM/H", color = Color.LightGray, fontSize = 16.sp, modifier = Modifier.padding(bottom = 12.dp))
+                              }
+                          }
+                      }
+
+                      Row(
+                          modifier = Modifier.weight(1f).fillMaxWidth(),
+                          horizontalArrangement = Arrangement.spacedBy(10.dp)
+                      ) {
+                          MetricBox("DISTANCE", String.format("%.2f km", distanceKm), Color.White, cardBg, Modifier.weight(1f))
+                          MetricBox("HEART RATE", if (heartRate > 0) "$heartRate BPM" else "-- BPM", heartRed, cardBg, Modifier.weight(1f))
+                          MetricBox("CALORIES", "$calories kcal", Color(0xFFFFB703), cardBg, Modifier.weight(1f))
+                      }
+                  }
+
+                  Card(
+                      colors = CardDefaults.cardColors(containerColor = cardBg),
+                      shape = RoundedCornerShape(16.dp),
+                      modifier = Modifier.weight(1.3f).fillMaxHeight()
+                  ) {
+                      AndroidView(
+                          modifier = Modifier.fillMaxSize(),
+                          factory = {
+                              MapView(context).apply {
+                                  setTileSource(TileSourceFactory.MAPNIK)
+                                  setMultiTouchControls(true)
+                                  controller.setZoom(16.5)
+                                  controller.setCenter(geoPoint)
+                                  val locationOverlay = MyLocationNewOverlay(GpsMyLocationProvider(context), this)
+                                  locationOverlay.enableMyLocation()
+                                  locationOverlay.enableFollowLocation()
+                                  overlays.add(locationOverlay)
+                              }
+                          },
+                          update = { mapView ->
+                              mapView.controller.animateTo(geoPoint)
+                          }
+                      )
+                  }
+
+                  Column(
+                      modifier = Modifier.weight(1f).fillMaxHeight(),
+                      verticalArrangement = Arrangement.spacedBy(10.dp)
+                  ) {
+                      Card(
+                          colors = CardDefaults.cardColors(containerColor = cardBg),
+                          shape = RoundedCornerShape(16.dp),
+                          modifier = Modifier.weight(1.2f).fillMaxWidth()
+                      ) {
+                          Column(
+                              modifier = Modifier.fillMaxSize().padding(14.dp),
+                              verticalArrangement = Arrangement.SpaceBetween
+                          ) {
+                              Column {
+                                  Text("NOW PLAYING", color = neonCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                  Text(mediaTitle, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                  Text(mediaArtist, color = Color.Gray, fontSize = 13.sp, maxLines = 1)
+                              }
+                              Row(
+                                  modifier = Modifier.fillMaxWidth(),
+                                  horizontalArrangement = Arrangement.SpaceEvenly
+                              ) {
+                                  Button(onClick = { MediaBridgeService.skipPrevious() }) { Text("⏮") }
+                                  Button(onClick = { MediaBridgeService.playPause() }) {
+                                      Text(if (isPlaying) "⏸" else "▶")
+                                  }
+                                  Button(onClick = { MediaBridgeService.skipNext() }) { Text("⏭") }
+                              }
+                          }
+                      }
+
+                      Row(
+                          modifier = Modifier.fillMaxWidth(),
+                          horizontalArrangement = Arrangement.spacedBy(8.dp)
+                      ) {
+                          Button(
+                              onClick = onGrantMediaAccess,
+                              colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F2433)),
+                              shape = RoundedCornerShape(14.dp),
+                              modifier = Modifier.weight(1f).height(54.dp)
+                          ) {
+                              Text("Link Audio", color = Color.White, fontSize = 13.sp)
+                          }
+                          Button(
+                              onClick = onResetRide,
+                              colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2B1920)),
+                              shape = RoundedCornerShape(14.dp),
+                              modifier = Modifier.weight(1f).height(54.dp)
+                          ) {
+                              Text("Reset Trip", color = heartRed, fontSize = 13.sp)
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun MetricBox(label: String, value: String, valueColor: Color, bg: Color, modifier: Modifier) {
+              Card(
+                  colors = CardDefaults.cardColors(containerColor = bg),
+                  shape = RoundedCornerShape(14.dp),
+                  modifier = modifier.fillMaxHeight()
+              ) {
+                  Column(
+                      modifier = Modifier.fillMaxSize().padding(10.dp),
+                      verticalArrangement = Arrangement.Center
+                  ) {
+                      Text(label, color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                      Spacer(Modifier.height(4.dp))
+                      Text(value, color = valueColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                  }
+              }
+          }
+          EOF
 
       - uses: actions/setup-java@v4
         with:
